@@ -1,5 +1,6 @@
 """FastMCP server exposing read-only GitHub tools over stdio."""
 
+import json
 import logging
 import sys
 from contextlib import asynccontextmanager
@@ -146,10 +147,98 @@ async def list_pull_requests(
         return {"error": str(exc)}
 
 
+@mcp.resource(
+    "github://repos/{owner}/{repo}/issues/{state}/{limit}",
+    name="repository_issues",
+    description="Read normalized issues from a GitHub repository.",
+    mime_type="application/json",
+)
+async def repository_issues_resource(
+    owner: str,
+    repo: str,
+    state: str,
+    limit: int,
+    *,
+    ctx: Context,
+) -> str:
+    """Expose repository issues as a JSON MCP resource."""
+    result = await _client(ctx).get_repository_issues(
+        validate_owner(owner),
+        validate_repo(repo),
+        validate_state(state),
+        validate_limit(limit),
+    )
+    return json.dumps({"issues": result, "count": len(result)})
+
+
+@mcp.resource(
+    "github://repos/{owner}/{repo}/issues/{issue_number}",
+    name="issue_details",
+    description="Read normalized details for a GitHub issue or pull request.",
+    mime_type="application/json",
+)
+async def issue_details_resource(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    *,
+    ctx: Context,
+) -> str:
+    """Expose one issue or pull request as a JSON MCP resource."""
+    result = await _client(ctx).get_issue_details(
+        validate_owner(owner),
+        validate_repo(repo),
+        validate_issue_number(issue_number),
+    )
+    return json.dumps(result)
+
+
+@mcp.prompt(
+    name="prioritize_repository_issues",
+    description="Prioritize a repository's issues using their labels and update times.",
+)
+def prioritize_repository_issues(
+    owner: str,
+    repo: str,
+    state: str = "open",
+    limit: int = 20,
+) -> str:
+    """Create a prompt that directs the model to the repository issues resource."""
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
+    state = validate_state(state)
+    limit = validate_limit(limit)
+    return (
+        f"Read github://repos/{owner}/{repo}/issues/{state}/{limit}. "
+        "Group the issues by likely urgency using their labels and updated_at "
+        "values. Explain the evidence for each priority, flag stale items, and "
+        "avoid inferring details that are not present in the resource."
+    )
+
+
+@mcp.prompt(
+    name="summarize_github_issue",
+    description="Summarize one GitHub issue or pull request from its resource.",
+)
+def summarize_github_issue(owner: str, repo: str, issue_number: int) -> str:
+    """Create a prompt that directs the model to one issue details resource."""
+    owner = validate_owner(owner)
+    repo = validate_repo(repo)
+    issue_number = validate_issue_number(issue_number)
+    return (
+        f"Read github://repos/{owner}/{repo}/issues/{issue_number}. "
+        "Summarize its title, state, labels, author, timestamps, and comment "
+        "count. State what the resource does not tell you, and suggest concise "
+        "next steps without assuming issue details that are not provided."
+    )
+
+
 def main() -> None:
-    """Run the MCP server over stdio without writing logs to stdout."""
+    """Run the MCP server over Streamable HTTP."""
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
-    mcp.run(transport="stdio")
+    # For clients that launch this process over stdio, use:
+    # mcp.run(transport="stdio")
+    mcp.run(transport="streamable-http")
 
 
 if __name__ == "__main__":

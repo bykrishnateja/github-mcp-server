@@ -5,10 +5,15 @@ import pytest
 from github_mcp.server import (
     get_issue_details,
     get_repository_issues,
+    issue_details_resource,
     list_pull_requests,
     list_repositories,
+    main,
     mcp,
+    prioritize_repository_issues,
+    repository_issues_resource,
     search_issues,
+    summarize_github_issue,
 )
 
 
@@ -71,3 +76,50 @@ async def test_all_five_tools_are_registered():
         "owner_type",
         "limit",
     }
+
+
+@pytest.mark.asyncio
+async def test_resources_return_validated_github_data(context):
+    issue_list = await repository_issues_resource(
+        "octocat", "repo", "closed", 3, ctx=context
+    )
+    assert issue_list == (
+        '{"issues": [{"owner": "octocat", "repo": "repo", "state": "closed", '
+        '"limit": 3}], "count": 1}'
+    )
+
+    issue = await issue_details_resource("octocat", "repo", 9, ctx=context)
+    assert issue == '{"owner": "octocat", "repo": "repo", "number": 9}'
+
+
+def test_prompts_reference_the_matching_resources():
+    assert "github://repos/octocat/repo/issues/open/5" in (
+        prioritize_repository_issues("octocat", "repo", limit=5)
+    )
+    assert "github://repos/octocat/repo/issues/9" in summarize_github_issue(
+        "octocat", "repo", 9
+    )
+
+
+@pytest.mark.asyncio
+async def test_resources_and_prompts_are_registered():
+    resource_templates = await mcp.list_resource_templates()
+    assert {resource.uriTemplate for resource in resource_templates} == {
+        "github://repos/{owner}/{repo}/issues/{state}/{limit}",
+        "github://repos/{owner}/{repo}/issues/{issue_number}",
+    }
+
+    prompts = await mcp.list_prompts()
+    assert {prompt.name for prompt in prompts} == {
+        "prioritize_repository_issues",
+        "summarize_github_issue",
+    }
+
+
+def test_main_runs_streamable_http(monkeypatch):
+    transport = {}
+    monkeypatch.setattr(mcp, "run", lambda **kwargs: transport.update(kwargs))
+
+    main()
+
+    assert transport == {"transport": "streamable-http"}

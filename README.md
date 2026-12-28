@@ -6,21 +6,23 @@ search results, and pull requests through the GitHub REST API.
 
 ## Features
 
-- Five focused read-only MCP tools; no create, update, merge, or delete operations.
+- Five focused read-only MCP tools, two resources, and two prompts; no create,
+  update, merge, or delete operations.
 - Async GitHub REST requests with HTTPX, timeouts, safe error messages, and
   bounded transient retries.
 - Optional server-side GitHub token authentication for private repository
   access and higher API limits.
 - Validated inputs, capped result limits, paginated results, and normalized
   responses.
-- Stdio transport by default; diagnostics go to stderr.
+- Streamable HTTP transport by default at `http://127.0.0.1:8000/mcp`;
+  diagnostics go to stderr.
 - Mocked unit tests that do not call GitHub.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Host["MCP-compatible host"] <-->|"MCP over stdio"| Server["FastMCP tools"]
+    Host["MCP-compatible host"] <-->|"Streamable HTTP"| Server["FastMCP tools"]
     Server --> Validation["Input validators"]
     Server --> Client["Async GitHub client"]
     Config["Environment / .env"] --> Client
@@ -95,9 +97,8 @@ organization repositories.
 uv run python -m github_mcp.server
 ```
 
-The server communicates over stdio. Do not launch it in a terminal expecting
-human-readable output; stdout is reserved for MCP messages. Configure an MCP
-host to start it as a subprocess instead.
+The server uses Streamable HTTP and listens on `http://127.0.0.1:8000/mcp` by
+default. Keep this process running while your MCP host or Inspector connects.
 
 ## Available MCP tools
 
@@ -113,6 +114,22 @@ Tool results contain only selected fields such as title, state, author, labels,
 timestamps, and GitHub HTML URLs. GitHub API errors are translated to readable
 messages without returning raw response bodies, credentials, or stack traces.
 
+## Available MCP resources
+
+| Resource URI | Description |
+| --- | --- |
+| `github://repos/{owner}/{repo}/issues/{state}/{limit}` | Read normalized repository issues for `open`, `closed`, or `all` state. The limit must be 1–500. |
+| `github://repos/{owner}/{repo}/issues/{issue_number}` | Read one issue or pull request by its positive issue number. |
+
+Both resources return JSON containing the same normalized fields as the tools.
+
+## Available MCP prompts
+
+| Prompt | Arguments | Description |
+| --- | --- | --- |
+| `prioritize_repository_issues` | `owner`, `repo`, `state` (default `open`), `limit` (default 20) | Directs the model to group issues by evidence from labels and update times. |
+| `summarize_github_issue` | `owner`, `repo`, `issue_number` | Directs the model to summarize an issue resource and note missing context. |
+
 ## Test with pytest
 
 ```powershell
@@ -123,52 +140,46 @@ Tests use HTTPX mock transports and make no live GitHub requests.
 
 ### Discover and call tools with MCP Inspector
 
-Run the current Inspector with the server command:
+Start the server in one PowerShell window:
 
 ```powershell
-npx -y @modelcontextprotocol/inspector@latest uv --directory "C:\absolute\path\to\github-mcp-server" run python -m github_mcp.server
+uv run python -m github_mcp.server
 ```
 
-Replace the directory with the absolute project path. In Inspector, select
-**STDIO**, set **Command** to `uv`, and set **Arguments** to
-`--directory "C:\absolute\path\to\github-mcp-server" run python -m
-github_mcp.server`, then click **Connect**. Verify that all five tool names
-appear. Select a tool, provide test arguments (for example
+In another window, launch Inspector:
+
+```powershell
+npx -y @modelcontextprotocol/inspector@latest
+```
+
+In the Inspector UI, select **Streamable HTTP** and enter
+`http://127.0.0.1:8000/mcp`, then click **Connect**. Include the `/mcp` path:
+the server endpoint is not the root URL, and connecting to
+`http://127.0.0.1:8000/` returns 404. Verify that the tools, resources, and
+prompts are discoverable. Select a tool, provide test arguments (for example
 `owner: "modelcontextprotocol"` and `limit: 5` for `list_repositories`), then
 run it and inspect the structured response.
 
 ## Connect an MCP-compatible host
 
-MCP host configuration locations and schemas vary. Use your host's documented
-stdio-server configuration, with this generic example as a starting point:
+MCP host configuration locations and schemas vary. Configure the host to
+connect to the running Streamable HTTP endpoint. This generic example is a
+starting point:
 
 ```json
 {
   "mcpServers": {
     "github": {
-      "command": "uv",
-      "args": [
-        "--directory",
-        "<ABSOLUTE_PROJECT_DIRECTORY>",
-        "run",
-        "python",
-        "-m",
-        "github_mcp.server"
-      ],
-      "env": {
-        "GITHUB_TOKEN": "<OPTIONAL_GITHUB_TOKEN>",
-        "GITHUB_API_BASE": "https://api.github.com"
-      }
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp"
     }
   }
 }
 ```
 
-Replace the directory and token placeholders, then restart or reload the host.
-The host should report five discoverable tools. Some hosts do not accept an
-`env` object or use a different configuration file; follow that host's own
-documentation and provide the credential through its supported secret
-management instead. The server also reads a project `.env` file.
+Start the server separately and set `GITHUB_TOKEN` in its environment if
+needed; the server also reads a project `.env` file. Follow your host's
+documentation if its HTTP configuration uses a different schema.
 
 Example prompts:
 
@@ -210,12 +221,11 @@ For repository-specific prompts, include its owner and repository name.
   permissions. Rate limits are reported separately when GitHub identifies one.
 - **404 / not found or inaccessible:** GitHub also returns 404 for private
   resources the token cannot access.
-- **No tools discovered:** confirm the host launches
-  `uv run python -m github_mcp.server` from the project directory and supports
-  MCP over stdio. Reload the host after editing its configuration.
+- **No tools discovered:** confirm the server is running and the host connects
+  to `http://127.0.0.1:8000/mcp` using Streamable HTTP. Reload the host after
+  editing its configuration.
 - **Import/dependency errors:** run `uv sync --locked` using Python 3.11+.
-- **Unexpected terminal output:** application diagnostics go to stderr; do not
-  redirect or write other content to the server's stdout.
+- **Unexpected terminal output:** application diagnostics go to stderr.
 
 ## Future enhancements
 
